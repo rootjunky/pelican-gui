@@ -4,8 +4,27 @@ A local web dashboard for Pelican Wireless thermostats. It uses only the Python 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/zone-controller-dark.png">
-  <img alt="Zone controller tab: live diagram of the air handler with zones, temperatures, coils, blower, economizer and bypass dampers" src="docs/screenshots/zone-controller-light.png">
+  <img alt="Zone controller tab: live diagram of the air handler with each zone's space temperature and setpoints, temperatures, coils, blower, economizer and bypass dampers" src="docs/screenshots/zone-controller-light.png">
 </picture>
+
+<details>
+<summary>Water plant layouts: boiler, chiller, cooling tower</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/plant-boiler-dark.png">
+  <img alt="Boiler layout: burner stages as flames, firing rate, pump, hot water supply and return temperatures and loop delta T" src="docs/screenshots/plant-boiler-light.png">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/plant-chiller-dark.png">
+  <img alt="Chiller layout: evaporator and compressor stages, pump, chilled water supply and return temperatures and loop delta T" src="docs/screenshots/plant-chiller-light.png">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/plant-tower-dark.png">
+  <img alt="Cooling tower layout: fan stages and speed, spray header, fill and basin, pumps, entering and leaving water temperatures" src="docs/screenshots/plant-tower-light.png">
+</picture>
+</details>
 
 <details>
 <summary>Zones tab</summary>
@@ -16,7 +35,7 @@ A local web dashboard for Pelican Wireless thermostats. It uses only the Python 
 </picture>
 </details>
 
-<sub>Screenshots: the Zones tab shows Pelican's public demo site. The Zone controller tab uses sample data, because the demo site has no zone controller.</sub>
+<sub>Screenshots: the Zones tab shows Pelican's public demo site. The Zone controller tab and the water plant layouts use sample data, because the demo site has no zone controller.</sub>
 
 ## Run
 ```
@@ -70,7 +89,7 @@ Every Pelican API object is used. Each tab is listed with the objects it calls.
 |---|---|---|
 | **Zones** | Cards grouped by building, with search. Temperature, humidity, CO₂, run status and sensors. Change setpoints, mode, fan, keypad lock, occupancy and schedule hold. History chart. | Thermostat get/set, ThermostatHistory |
 | Zones → **Details** | Device info. Setpoint limits, humidity/CO₂/ventilation, schedule settings, alert thresholds, demand control (Heat/Cool/Fan + Allow), installer settings (with a warning), and custom attributes. | Thermostat get/set (all attributes) |
-| **Zone controller** | Read-only. Opens first after sign-in (Zones if the site has no zone controller). A live unit diagram of the air handler (outside-air damper, filter, heat and cool coils, supply fan, bypass damper when one is assigned, supply/return/outside temperatures with ΔT, static pressure, zones served), built from whatever the controller reports. Click a zone in the diagram to jump to its card on the Zones tab. Status, configuration summary, wired sensors and the zones each controller serves. Live relay and analog outputs, refreshed every minute. One day of history at a time with hover readouts: zone temperatures, supply/return/outside temperatures with heat/cool/fan bands, economizer/actuator positions and static pressure. CSV download. | ZoneController (undocumented). Live outputs and history come from Pelican's Site Manager web endpoints, so the app signs in there with the same email and password. |
+| **Zone controller** | Read-only. Opens first after sign-in (Zones if the site has no zone controller). A live unit diagram built from whatever the controller reports, with each zone served across the top showing its space temperature and heat/cool setpoints (orange below the heat setpoint, blue above the cool setpoint). Pick the layout per controller: an air handler, single duct or hot deck / cold deck (outside-air damper, filter, heat and cool coils, supply fan, bypass damper when one is assigned, supply/return/outside temperatures with ΔT, static pressure), or a water plant: boiler, chiller or cooling tower (stages, firing rate or fan speed, pumps, supply/return water temperatures with loop ΔT). The choice is saved in `pelican.conf` so every browser sees it. Click a zone in the diagram to jump to its card on the Zones tab. Status, configuration summary, wired sensors and the zones each controller serves. Live relay and analog outputs, refreshed every minute. One day of history at a time with hover readouts: zone temperatures, supply/return/outside temperatures with heat/cool/fan bands, economizer/actuator positions and static pressure. CSV download. | ZoneController (undocumented). Live outputs and history come from Pelican's Site Manager web endpoints, so the app signs in there with the same email and password. |
 | **Events** | List current and upcoming events. Create (several zones at once), edit and delete. | ThermostatEvent |
 | **Schedules** | Zone schedule editor (Daily/Weekday/Weekly + vacation, up to 12 times a day). Create, replace and delete shared schedules, and assign them to zones. Templates saved in the browser. | ThermostatSchedule, SharedSchedule, Thermostat |
 | **Usage** | Heat/cool/fan runtime by day, month or 15 minutes, for one zone or the whole site. Busiest zones. kWh/therms and cost at the site's rates. PowerLink metered energy. | ThermostatUsage, PowerUsage, Site |
