@@ -9,7 +9,7 @@ Pelican API and serves a browser dashboard.
 
 Every time the program starts, the user signs in with the site address,
 email and password. The password is held in memory only and is never written
-to disk or sent to the browser. pelican.conf remembers the last site and email
+to disk or sent to the browser. pelican.conf remembers the last site and email (and the unit diagram layout per controller)
 plus a list of recent sites, so signing in again is quick.
 
 Run:   python pelican_gui.py            (opens http://<this-PC-ip>:8765)
@@ -103,7 +103,41 @@ STATIC_DIR = os.path.join(resource_dir(), "static")
 
 
 # --------------------------------------------------------------------------- pelican.conf
+# Unit diagram layouts (Zone controller tab). Pelican doesn't report the equipment
+# type, so the user picks one per controller and it is kept here for every browser.
+ZC_LAYOUTS = ("single", "hdcd", "boiler", "chiller", "tower")
+_SERIAL_RE = re.compile(r"^[A-Za-z0-9._-]{1,40}$")
+
+
+def zc_layout_key(domain, serial):
+    return f"{(domain or '').strip().lower()}/{serial.strip().lower()}"
+
+
+def zc_layouts_for(domain):
+    """Saved layouts for one site -> {serial (lower case): layout}."""
+    prefix = zc_layout_key(domain, "")
+    return {k[len(prefix):]: v for k, v in load_conf()["zcLayouts"].items() if k.startswith(prefix)}
+
+
+def set_zc_layout(domain, serial, layout):
+    serial = str(serial or "").strip()
+    if not _SERIAL_RE.match(serial):
+        raise PelicanError("Bad controller serial number")
+    if layout not in ZC_LAYOUTS:
+        raise PelicanError("Unknown unit layout")
+    with _layout_lock:
+        conf = load_conf()
+        key = zc_layout_key(domain, serial)
+        if layout == "single":
+            conf["zcLayouts"].pop(key, None)  # the default needs no entry
+        else:
+            conf["zcLayouts"][key] = layout
+        save_conf(conf)
+    return zc_layouts_for(domain)
+
+
 _conf_lock = threading.Lock()
+_layout_lock = threading.Lock()  # read-modify-write of [Layouts]
 
 
 def load_conf():
@@ -123,12 +157,15 @@ def load_conf():
             return default
 
     recent = [r.strip() for r in (p.get("recent_sites", "") or "").split(",") if r.strip()]
+    lay = cp["Layouts"] if cp.has_section("Layouts") else {}
     return {
         "timeout": max(5, as_int(s.get("timeout"), 5)),
         "refreshSeconds": max(15, as_int(s.get("refresh_seconds"), 60)),
         "lastSite": p.get("last_site", "") or "",
         "lastUser": p.get("last_user", "") or "",
         "recentSites": recent,
+        # Unit diagram layout per zone controller: "site/serial" -> layout
+        "zcLayouts": {k: v for k, v in lay.items() if v in ZC_LAYOUTS},
     }
 
 
@@ -144,6 +181,8 @@ def save_conf(conf):
         "last_user": conf["lastUser"],
         "recent_sites": ",".join(conf["recentSites"][:MAX_RECENT]),
     }
+    if conf.get("zcLayouts"):
+        cp["Layouts"] = dict(sorted(conf["zcLayouts"].items()))
     with _conf_lock:
         tmp = CONF_PATH + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
@@ -921,7 +960,9 @@ class Handler(BaseHTTPRequestHandler):
             if u.path.startswith("/api/zc") and not _current.creds:
                 raise PelicanError("Not signed in", auth=True)
             if u.path == "/api/zc":
-                return self._ok(get_zone_controllers())
+                data = get_zone_controllers()
+                data["layouts"] = zc_layouts_for(_current.creds[0])
+                return self._ok(data)
             arg = lambda k: (q.get(k) or [""])[0]
             if u.path == "/api/zc/outputs":
                 return self._ok(get_zc_outputs(arg("node"), arg("ep")))
@@ -987,6 +1028,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise PelicanError("Refresh must be a number of seconds")
                 save_conf(conf)
                 return self._ok(self._session_info())
+            if path == "/api/zc/layout":
+                return self._ok(set_zc_layout(_current.creds[0], body.get("serial"), str(body.get("layout") or "")))
             if path == "/api/switch-site":
                 # My sites tab: sign in to another site with this browser's account login.
                 acct = session_account(self._token())

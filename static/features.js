@@ -1172,6 +1172,7 @@ async function loadZcList() {
   try {
     const d = (await api("/api/zc")).data || {};
     ZC.list = d.controllers || []; ZC.webError = d.webError || ""; ZC.apiError = d.apiError || "";
+    ZC.layouts = d.layouts || {};
   } catch (e) { ZC.autoOpen = false; body.innerHTML = errBox(e); return; }
   const auto = ZC.autoOpen; ZC.autoOpen = false;
   if (!ZC.list.length && auto && !$("#tab-zc").hidden) { showTab("zones"); return; }
@@ -1205,10 +1206,11 @@ function selectZc(i, keepHistory) {
     </div>
     <div class="panel">
       <h3>Unit diagram</h3>
-      <span class="hint">The air handler drawn from this controller's live data. Only the parts the controller reports are drawn. Hover over a part to see its source.</span>
+      <span class="hint">The equipment drawn from this controller's live data, with each zone's space temperature across the top. Only the parts the controller reports are drawn. Hover over a part to see its source.</span>
       <label class="zc-layout">Unit layout <select id="zcLayout">
-        <option value="single">Single duct</option><option value="hdcd">Hot deck / cold deck</option></select>
-        <span class="hint" style="display:inline">Pelican doesn't report the unit type. This is saved per controller in this browser.</span></label>
+        <optgroup label="Air handler"><option value="single">Single duct</option><option value="hdcd">Hot deck / cold deck</option></optgroup>
+        <optgroup label="Water plant"><option value="boiler">Boiler</option><option value="chiller">Chiller</option><option value="tower">Cooling tower</option></optgroup></select>
+        <span class="hint" style="display:inline">Pelican doesn't report the equipment type. Your choice is saved in the app for each controller, so every browser sees it.</span></label>
       <div class="zc-diagram" id="zcDiagram"></div>
     </div>
     <div class="panel">
@@ -1328,7 +1330,7 @@ function zcModel(z, o, hist, latest) {
   const extraTemps = temps.filter(t => !t.fromHist && !t.fromFeed).filter(t => okT(t) && !used.has(t.name) && (used.add(t.name), true)).map(t => ({ ...t, v: +t.value }));
   const pres = asList(z.slaves).find(s => /pressure/i.test(s.type || "") && s.value !== "" && !isNaN(+s.value));
   const cool = rel(/cool/i).filter(r => !/econ/i.test(r.fn));
-  const heat = rel(/heat|aux/i);
+  const heat = rel(/heat|aux/i).filter(r => !/pump/i.test(r.fn));
   const fan = rel(/fan/i).filter(r => !/econ/i.test(r.fn));
   const status = `${z.statusDisplay || ""} ${z.runStatus || ""}`;
   return {
@@ -1345,6 +1347,10 @@ function zcModel(z, o, hist, latest) {
     damperPos: ana(/econ.*position/i) || null,
     varHeat: ana(/heat/i) || null,
     bypass: ana(/bypass/i) || null,
+    pumps: rel(/pump/i),
+    pumpSpeed: ana(/pump/i) || null,
+    fanSpeed: analogs.find(a => /fan|speed|vfd|tower/i.test(a.fn) && !/pump|econ|bypass/i.test(a.fn)) || null,
+    varCool: analogs.find(a => /cool|chill/i.test(a.fn) && !/econ/i.test(a.fn)) || null,
     econText: z.economizer || "",
     econState: o.economizerState, econFaults: o.economizerFaults,
     heatStages: +z.heatStages || heat.length, coolStages: +z.coolStages || cool.length,
@@ -1353,18 +1359,200 @@ function zcModel(z, o, hist, latest) {
   };
 }
 
+// ---------------------------------------------------------------- water plants
+// Z-Series coordinators also run boilers, chillers and cooling towers. Pelican
+// reports them with the same relays and probes as an air handler, so the
+// mapping below is an assumption, shown in the tooltips and under the diagram:
+//   boiler:  W/W2/W3 heat relays = burner stages, a "Variable Heat" analog = firing rate,
+//            heat supply (or supply) probe = supply water, return probe = return water.
+//   chiller: Y/Y2/Y3 cool relays = compressor stages, supply/return probes = chilled water.
+//   tower:   Y/Y2/Y3 cool relays = tower fan stages (a fan/speed analog = fan VFD),
+//            return probe = water entering the tower, supply probe = water leaving it.
+//   pumps:   relays assigned "Pump"; with none, the G (fan) relay is drawn as the pump.
+const ZC_PLANTS = { boiler: "Boiler", chiller: "Chiller", tower: "Cooling tower" };
+const ZC_LAYOUTS = ["single", "hdcd", ...Object.keys(ZC_PLANTS)];
+
+function zcPlantSvg(m, kind, z, Y, W, h) {
+  const { badge, flow, label, tip, t1, notReported } = h;
+  const tower = kind === "tower", boiler = kind === "boiler";
+  const key = r => r.key.toUpperCase();
+  const relayTip = (title, list) => [title, ...list.map(r => `${key(r)} · ${r.fn}: ${r.on ? "On" : "Off"}`)].join("\n");
+  const stageText = (list, n) => list.length ? (list.filter(r => r.on).length ? (n > 1 ? `Stage ${list.filter(r => r.on).length} of ${n}` : "On") : "Off") : notReported;
+  const pips = (x, y, list, n, cls) => `<g transform="translate(${x - (n - 1) * 9},${y})">${Array.from({ length: n }, (_, i) =>
+    `<circle class="zcd-pip ${cls}${list[i] && list[i].on ? " on" : ""}" cx="${i * 18}" cy="0" r="5">${tip(list[i] ? `${key(list[i])} · ${list[i].fn}` : `Stage ${i + 1}`)}</circle>`).join("")}</g>`;
+  const arrow = (x, y, deg, on) => `<path class="zcd-arrow${on ? " on" : ""}" d="M-6,-9 L6,0 L-6,9" transform="translate(${x},${y}) rotate(${deg})"/>`;
+
+  // Stages and the water probes for this kind of plant.
+  const stages = boiler ? m.heat : m.cool;
+  const nStages = Math.min(4, Math.max(stages.length, boiler ? m.heatStages : m.coolStages, 0));
+  const stagesOn = stages.filter(r => r.on).length;
+  const mod = boiler ? m.varHeat : tower ? m.fanSpeed : m.varCool;
+  const modPct = mod ? zcPct(mod.v) : null;
+  const running = stagesOn > 0 || (modPct || 0) > 0;
+  const supplyW = boiler ? (m.heatSupply || m.supply) : m.supply, returnW = m.ret;
+  // Pumps: "Pump" relays, else the fan relay (G), else the status text.
+  const pumpsAssumed = !m.pumps.length;
+  const pumps = (m.pumps.length ? m.pumps : m.fan).slice(0, 3);
+  const pumpOn = pumps.length ? pumps.some(r => r.on) : m.fanOn;
+  const flowOn = pumpOn || (!pumps.length && running);
+  const wCls = boiler ? "hot" : "cold";
+
+  // Pipes: supply leaves the plant to the building loop (right edge), return comes back.
+  // Cooling tower: hot water returns in at the top (spray header), cold water leaves the basin.
+  const ex = 420;                                   // right side of the equipment
+  const ySup = tower ? Y + 312 : Y + 190, yRet = tower ? Y + 172 : Y + 300;
+  const pipe = (d, cls) => `<path class="zcd-pipe" d="${d}"/><path class="zcd-pipe-in ${cls}" d="${d}"/>`;
+  let g = pipe(`M${ex},${ySup} L${W},${ySup}`, wCls) + pipe(`M${W},${yRet} L${ex},${yRet}`, "")
+    + flow(`M${ex},${ySup} L${W},${ySup}`, flowOn) + flow(`M${W},${yRet} L${ex},${yRet}`, flowOn)
+    + [480, 700, 930].map(x => arrow(x, ySup, 0, flowOn)).join("") + [930, 700, 480].map(x => arrow(x, yRet, 180, flowOn)).join("");
+  g += `<text class="zcd-tag" x="${W - 14}" y="${(ySup + yRet) / 2 - 4}" text-anchor="end">${tower ? "CONDENSER" : "BUILDING"}</text>
+    <text class="zcd-tag" x="${W - 14}" y="${(ySup + yRet) / 2 + 12}" text-anchor="end">WATER LOOP</text>`;
+
+  // --- pumps on the supply line (lead / lag drawn side by side)
+  pumps.forEach((p, i) => {
+    const px = 560 + i * 64;
+    g += `<g class="zcd-pump${p.on ? " on" : ""}" transform="translate(${px},${ySup})">${tip(`Pump: ${key(p)} · ${p.fn}: ${p.on ? "On" : "Off"}${pumpsAssumed ? "\nNo relay is assigned Pump, so the fan relay is drawn as the pump." : ""}`)}
+      <circle r="20"/><path d="M-9,-11 L13,0 L-9,11 Z"/></g>`;
+  });
+  if (!pumps.length) g += `<g class="zcd-pump${pumpOn ? " on" : ""}" transform="translate(560,${ySup})">${tip(`Pump (no pump or fan relay reported; from status: ${m.status || "unknown"})`)}<circle r="20"/><path d="M-9,-11 L13,0 L-9,11 Z"/></g>`;
+  const pumpX = 560 + (Math.max(1, pumps.length) - 1) * 32;
+  const pv = [pumps.length || m.loaded ? (pumpOn ? "On" : "Off") : pumpOn ? "On (status)" : "–", m.pumpSpeed && `${zcPct(m.pumpSpeed.v)}%`].filter(Boolean).join(" · ");
+  const pumpLabelY = tower ? ySup - 54 : ySup + 40;
+  g += label(pumpX, pumpLabelY, pumps.length > 1 ? "PUMPS" : "PUMP", pv, pumpOn ? "ok" : "");
+
+  // --- the equipment
+  const bx = 120, bw = 300, top = Y + 150, bot = Y + 330, cx = bx + bw / 2;
+  const name = `<text class="zcd-name" x="${bx}" y="${tower ? Y + 54 : top - 12}">${esc(z.name || ZC_PLANTS[kind])}${m.status ? ` · ${esc(m.status)}` : ""}</text>`;
+  if (boiler) {
+    // Boiler: a cabinet with one flame per stage, lit when that stage is on.
+    // A modulating burner (firing-rate analog) with no stage relays gets one flame.
+    const n = Math.max(1, nStages);
+    g += `<g class="zcd-plant heat${running ? " on" : ""}">${tip(relayTip("Boiler (burner stages)", stages) + (mod ? `\n${key(mod)} · ${mod.fn}: ${mod.raw} V (≈${modPct}% firing rate, assuming 2–10 V)` : ""))}
+      <rect x="${bx}" y="${top}" width="${bw}" height="${bot - top}" rx="10"/>
+      <text class="zcd-tag" x="${cx}" y="${top + 24}" text-anchor="middle">BOILER</text>
+      <rect class="zcd-burner" x="${bx + 30}" y="${bot - 34}" width="${bw - 60}" height="10" rx="3"/>
+      ${Array.from({ length: n }, (_, i) => {
+        const fx = bx + 30 + (bw - 60) * (i + .5) / n, lit = stages[i] ? stages[i].on : (i === 0 && (modPct || 0) > 0);
+        const sc = lit && mod && modPct != null ? (.55 + .45 * modPct / 100) : 1;
+        return `<path class="zcd-flame${lit ? " on" : ""}" transform="translate(${fx.toFixed(1)},${bot - 36}) scale(${sc.toFixed(2)})" d="M0,0 C-16,-6 -14,-30 0,-52 C2,-36 16,-32 14,-12 C12,-3 6,0 0,0 Z"/>`;
+      }).join("")}</g>`;
+    g += label(cx, Y + 352, "BURNER", [stages.length ? stageText(stages, nStages) : "", mod && `${modPct}% fire`].filter(Boolean).join(" · ") || notReported, running ? "heat" : "");
+    if (nStages > 1) g += pips(cx, Y + 382, stages, nStages, "heat");
+  } else if (kind === "chiller") {
+    // Chiller: evaporator barrel on top, one compressor per stage below.
+    const n = Math.max(1, nStages);
+    g += `<g class="zcd-plant cool${running ? " on" : ""}">${tip(relayTip("Chiller (compressor stages)", stages) + (mod ? `\n${key(mod)} · ${mod.fn}: ${mod.raw} V (≈${modPct}%)` : ""))}
+      <rect x="${bx}" y="${top}" width="${bw}" height="${bot - top}" rx="10"/>
+      <text class="zcd-tag" x="${cx}" y="${top + 24}" text-anchor="middle">CHILLER</text>
+      <rect class="zcd-barrel" x="${bx + 24}" y="${top + 36}" width="${bw - 48}" height="40" rx="20"/>
+      <text class="zcd-sub" x="${cx}" y="${top + 60}" text-anchor="middle">evaporator</text>
+      ${Array.from({ length: n }, (_, i) => {
+        const ccx = bx + 24 + (bw - 48) * (i + .5) / n, on = stages[i] && stages[i].on;
+        return `<g class="zcd-comp${on ? " on" : ""}"><rect x="${(ccx - 22).toFixed(1)}" y="${top + 96}" width="44" height="58" rx="18"/>
+          <text x="${ccx.toFixed(1)}" y="${top + 130}" text-anchor="middle">C${i + 1}</text></g>`;
+      }).join("")}</g>`;
+    g += label(cx, Y + 352, "COMPRESSORS", [stages.length ? stageText(stages, nStages) : "", mod && `${modPct}%`].filter(Boolean).join(" · ") || notReported, running ? "cool" : "");
+    if (nStages > 1) g += pips(cx, Y + 382, stages, nStages, "");
+  } else {
+    // Cooling tower: fan stack on top, spray header, fill, basin.
+    const fanOn = running, tTop = Y + 96;
+    const blades = [0, 90, 180, 270].map(a => `<path d="M0,0 C8,-6 30,-8 38,-2 C30,4 8,6 0,0 Z" transform="rotate(${a})"/>`).join("");
+    g += `<g class="zcd-plant cool${running ? " on" : ""}">${tip(relayTip("Cooling tower (fan stages)", stages) + (mod ? `\n${key(mod)} · ${mod.fn}: ${mod.raw} V (≈${modPct}% fan speed, assuming 2–10 V)` : ""))}
+      <path d="M${bx + 20},${tTop + 30} L${bx + bw - 20},${tTop + 30} L${bx + bw},${bot} L${bx},${bot} Z"/>
+      <rect class="zcd-stack" x="${cx - 60}" y="${tTop}" width="120" height="30" rx="4"/>
+      <g class="zcd-tfan${fanOn ? " on" : ""}" transform="translate(${cx},${tTop + 15}) scale(1,.35)"><g class="zcd-tfan-r" style="transform-origin:0px 0px">${blades}</g></g>
+      <line class="zcd-edge" x1="${bx + 30}" x2="${ex}" y1="${yRet}" y2="${yRet}"/>
+      ${Array.from({ length: 6 }, (_, i) => { const nx = bx + 50 + i * 40; return `<path class="zcd-spray${flowOn ? " on" : ""}" d="M${nx - 6},${yRet + 9} l-3,7 M${nx},${yRet + 10} l0,7 M${nx + 6},${yRet + 9} l3,7 M${nx - 9},${yRet + 21} l-2,5 M${nx + 9},${yRet + 21} l2,5"/>`; }).join("")}
+      ${Array.from({ length: 7 }, (_, i) => `<line class="zcd-fillpk" x1="${bx + 16 + i * 3}" x2="${bx + bw - 16 - i * 3}" y1="${yRet + 36 + i * 12}" y2="${yRet + 36 + i * 12}"/>`).join("")}
+      <rect class="zcd-basin" x="${bx + 4}" y="${bot - 30}" width="${bw - 8}" height="26" rx="4"/>
+      <text class="zcd-tag" x="${cx}" y="${bot - 13}" text-anchor="middle">BASIN</text></g>`;
+    g += label(cx, Y + 352, "TOWER FAN", [stages.length ? stageText(stages, nStages) : "", mod && `${modPct}% speed`].filter(Boolean).join(" · ") || notReported, running ? "cool" : "");
+    if (nStages > 1) g += pips(cx, Y + 382, stages, nStages, "");
+  }
+  g += name;
+
+  // --- water temperatures
+  const wt = (t, nameIn) => t ? (t.fromFeed ? `${t.name} · ${t.label}: reading at ${zcHHMM(t.mts)} (history feed)` : t.fromHist ? `${t.label} · latest in today's history (${zcHHMM(t.mts)})` : `${t.name} · ${t.label}`) : `No ${nameIn} probe found`;
+  const supName = tower ? "LEAVING TOWER" : boiler ? "HOT WATER SUPPLY" : "CHW SUPPLY", retName = tower ? "ENTERING TOWER" : boiler ? "HOT WATER RETURN" : "CHW RETURN";
+  const supY = tower ? ySup + 52 : ySup - 58, retY = tower ? yRet - 58 : yRet + 48;
+  g += badge(800, supY, supName, supplyW ? t1(supplyW.v) : "–", supplyW ? "" : "not reported", boiler ? "heat" : "cool", wt(supplyW, "supply water"));
+  g += badge(800, retY, retName, returnW ? t1(returnW.v) : "–", returnW ? "" : "not reported", "", wt(returnW, "return water"));
+  if (supplyW && returnW) {
+    const d = Math.abs(returnW.v - supplyW.v);
+    g += badge(800, (ySup + yRet) / 2 - 6, "LOOP ΔT", `${d.toFixed(1)}°`, tower ? "range" : boiler ? "supply − return" : "return − supply", "", `Difference between ${supName.toLowerCase()} and ${retName.toLowerCase()}`);
+  }
+  // Outside air: the usual basis for supply-water reset (boiler / chiller) and tower lockout.
+  g += m.outside ? badge(tower ? 520 : 66, tower ? Y + 70 : Y + 80, "OUTSIDE AIR", t1(m.outside.v), "", "", `${m.outside.name} · ${m.outside.label}`) : "";
+
+  const notes = `<div class="hint">${esc(ZC_PLANTS[kind])} layout: Pelican reports a water plant with the same outputs as an air handler, so ${boiler
+    ? "heat relays (W, W2, W3) are drawn as burner stages, a Variable Heat analog as the firing rate, the heat supply probe (or supply probe) as supply water"
+    : tower ? "cool relays (Y, Y2, Y3) are drawn as tower fan stages, a fan/speed analog as the fan VFD, the supply probe as water leaving the tower"
+    : "cool relays (Y, Y2, Y3) are drawn as compressor stages, the supply probe as chilled water supply"}, and the return probe as return water. ${pumpsAssumed && m.fan.length ? "No relay is assigned Pump, so the fan relay (G) is drawn as the pump. " : ""}Check the relay names under Live outputs.</div>`;
+  const aria = [`${z.name || ZC_PLANTS[kind]} ${ZC_PLANTS[kind].toLowerCase()}`, m.status, supplyW && `supply water ${t1(supplyW.v)}`, returnW && `return water ${t1(returnW.v)}`,
+    m.outside && `outside ${t1(m.outside.v)}`, `pump ${pumpOn ? "on" : "off"}`, stages.length && `${stagesOn} of ${nStages} stages on`, mod && `${modPct}%`].filter(Boolean).join(", ");
+  return { svg: g, aria, notes };
+}
+
+/** Saved unit layout of a controller (default: single duct). A choice made
+ *  before layouts moved to the app (browser storage) is moved over once. */
+function zcLayoutOf(z) {
+  const serial = String(z.serialNo || "").toLowerCase();
+  const saved = (ZC.layouts || {})[serial];
+  if (saved && ZC_LAYOUTS.includes(saved)) return saved;
+  let old = null;
+  try { old = localStorage.getItem(`pelican.zcLayout.${z.serialNo}`); } catch (e) { /* storage blocked */ }
+  if (serial && old && old !== "single" && ZC_LAYOUTS.includes(old) && !(ZC.migrated || (ZC.migrated = new Set())).has(serial)) {
+    ZC.migrated.add(serial);
+    zcSaveLayout(z, old, true);
+    return old;
+  }
+  return "single";
+}
+
+async function zcSaveLayout(z, layout, quiet) {
+  const serial = String(z.serialNo || "").toLowerCase(); if (!serial) return;
+  const before = (ZC.layouts || {})[serial] || "single";
+  ZC.layouts = { ...(ZC.layouts || {}), [serial]: layout };
+  if (ZC.cur === z) renderZcDiagram();
+  try {
+    ZC.layouts = (await api("/api/zc/layout", { serial: z.serialNo, layout })).data || {};
+    try { localStorage.removeItem(`pelican.zcLayout.${z.serialNo}`); } catch (e) { /* ignore */ }
+    if (!quiet) toast("Layout saved");
+  } catch (e) {
+    ZC.layouts = { ...(ZC.layouts || {}), [serial]: before };
+    toast(`Couldn't save the layout: ${e.message}`);
+  }
+  if (ZC.cur === z) renderZcDiagram();
+}
+
+/** The thermostat (Zones tab data) for a zone listed by the controller: serial first, then name. */
+function zcZoneStat(r) {
+  const list = (typeof state !== "undefined" && state.stats) || [];
+  return list.find(t => r.serialNo && t.serialNo === r.serialNo) || list.find(t => t.name === r.name) || null;
+}
+/** Space temperature, setpoints, humidity and discharge air of a thermostat (null when not reported). */
+function zcZoneSpace(t) {
+  const num = v => v === "" || v == null || isNaN(+v) || +v <= 0 ? null : +v;
+  const da = asList(t.slaves).find(s => /supply|discharge/i.test(`${s.type} ${s.name}`) && /temp|supply|discharge/i.test(s.type || ""));
+  return { t: num(t.temperature), h: num(t.heatSetting), c: num(t.coolSetting), rh: num(t.humidity), da: da ? num(da.value) : null };
+}
+
 function renderZcDiagram() {
   const box = $("#zcDiagram"), z = ZC.cur; if (!box || !z) return;
   const m = zcModel(z, ZC.out, ZC.histToday && ZC.histToday.z === z ? ZC.histToday.h : null,
     ZC.latest && ZC.latest.z === z && Date.now() - ZC.latest.at < 5 * 60 * 1000 ? ZC.latest.d : null);
-  // Hot deck / cold deck can't be told from the data, so it's a per-controller choice.
-  const lkey = `pelican.zcLayout.${z.serialNo || z.node || z.name}`;
-  let hd = false; try { hd = localStorage.getItem(lkey) === "hdcd"; } catch (e) { /* storage blocked */ }
+  // The equipment type can't be told from the data, so it's a per-controller
+  // choice, saved by the app (pelican.conf) so every browser sees the same one.
+  const layout = zcLayoutOf(z), hd = layout === "hdcd", plant = ZC_PLANTS[layout];
   const lsel = $("#zcLayout");
-  if (lsel) { lsel.value = hd ? "hdcd" : "single"; lsel.onchange = () => { try { localStorage.setItem(lkey, lsel.value); } catch (e) { /* ignore */ } renderZcDiagram(); }; }
+  if (lsel) {
+    lsel.value = layout; lsel.disabled = !z.serialNo;
+    lsel.title = z.serialNo ? "" : "This controller has no serial number, so its layout can't be saved";
+    lsel.onchange = () => zcSaveLayout(z, lsel.value);
+  }
   // Zones wrap into rows (at most 8 per row, balanced) so names stay readable;
   // everything below the zone rows moves down by Y.
-  const W = 980, n = m.zones.length, zTop = 8, x0 = 84, gap = 8, zh = 52;
+  const W = 980, n = m.zones.length, zTop = 8, x0 = 84, gap = 8, zh = 66;
   const rows = Math.max(1, Math.ceil(n / 8)), perRow = Math.max(1, Math.ceil(n / rows));
   const zBot = zTop + 16 + rows * zh + (rows - 1) * gap, Y = zBot - 16, H = Y + 402;
   const t1 = v => v == null ? "–" : `${(Math.round(v * 10) / 10).toFixed(1)}°`;
@@ -1389,14 +1577,41 @@ function renderZcDiagram() {
     m.zones.forEach((r, i) => {
       const x = x0 + (i % perRow) * (zw + gap), y = zTop + 8 + Math.floor(i / perRow) * (zh + gap), req = String(r.request || r.runStatus || "");
       const cls = /heat/i.test(req) ? "heat" : /cool/i.test(req) ? "cool" : /fan/i.test(req) ? "fan" : "";
+      // Space temperature and setpoints come from the thermostat list (Zones tab).
+      const st = zcZoneStat(r), sp = st ? zcZoneSpace(st) : null;
+      const tCls = !sp || sp.t == null ? "" : sp.h != null && sp.t < sp.h ? " heat" : sp.c != null && sp.t > sp.c ? " cool" : "";
+      const tipText = [`${r.name} (${r.serialNo || "?"})`,
+        sp ? `Space temp: ${sp.t != null ? t1(sp.t) : "–"}${sp.h != null || sp.c != null ? ` (heat ${sp.h ?? "–"}° / cool ${sp.c ?? "–"}°)` : ""}` : "Space temp: not loaded yet",
+        sp && sp.rh != null && `Humidity: ${sp.rh}%`, sp && sp.da != null && `Discharge air: ${t1(sp.da)}`,
+        sp && tCls === " heat" && "Below heat setpoint", sp && tCls === " cool" && "Above cool setpoint",
+        `Calling for: ${r.request || "–"}`, `Running: ${r.runStatus || "–"}`, `Waiting: ${r.waitingStatus || "–"}`, "Click to open in Zones"].filter(Boolean).join("\n");
       // Nested <svg> clips long names to the box.
-      g += `<g class="zcd-zone link ${cls}" role="link" tabindex="0" data-zone="${esc(r.name)}" data-serial="${esc(r.serialNo || "")}" aria-label="Open ${esc(r.name)} in Zones">${tip(`${r.name} (${r.serialNo || "?"})\nCalling for: ${r.request || "–"}\nRunning: ${r.runStatus || "–"}\nWaiting: ${r.waitingStatus || "–"}\nClick to open in Zones`)}
+      g += `<g class="zcd-zone link ${cls}" role="link" tabindex="0" data-zone="${esc(r.name)}" data-serial="${esc(r.serialNo || "")}" aria-label="Open ${esc(r.name)} in Zones${sp && sp.t != null ? `, ${t1(sp.t)}` : ""}">${tip(tipText)}
         <rect x="${x.toFixed(1)}" y="${y}" width="${zw.toFixed(1)}" height="${zh}" rx="6"/>
         <svg x="${x.toFixed(1)}" y="${y}" width="${(zw - 4).toFixed(1)}" height="${zh}">
-          <text class="zcd-zn" x="8" y="20">${esc(r.name)}</text>
-          <text class="zcd-zs" x="8" y="38">${esc(req || "Idle")}</text></svg></g>`;
+          <text class="zcd-zn" x="8" y="17">${esc(r.name)}</text>
+          <text x="8" y="40"><tspan class="zcd-zt${tCls}">${sp && sp.t != null ? esc(t1(sp.t)) : "–"}</tspan>${sp && (sp.h != null || sp.c != null) ? `<tspan class="zcd-zsp" dx="6">${esc(`${sp.h ?? "–"}/${sp.c ?? "–"}`)}</tspan>` : ""}</text>
+          <text class="zcd-zs" x="8" y="58">${esc(req || "Idle")}</text></svg></g>`;
     });
   } else g += `<text class="zcd-sub" x="${W / 2}" y="${(zTop + zBot) / 2 + 4}" text-anchor="middle">No zones listed</text>`;
+
+  const finish = (svg, aria, notes) => {
+    const go = e => {
+      const el = e.target.closest && e.target.closest(".zcd-zone[data-zone]"); if (!el) return;
+      if (e.type === "keydown" && e.key !== "Enter" && e.key !== " ") return;
+      e.preventDefault(); zcGoToZone(el.dataset.zone, el.dataset.serial);
+    };
+    box.onclick = go; box.onkeydown = go;
+    box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(aria)}">${svg}</svg>
+      ${m.extraTemps.length ? `<div class="hint">Other temperature sensors: ${m.extraTemps.map(t => `${esc(t.name)} ${esc(t.label)} <b>${esc(t1(t.v))}</b>`).join(" · ")}</div>` : ""}
+      ${notes || ""}
+      ${m.loaded ? "" : `<div class="hint">${z.node ? "Waiting for live relay data…" : "Relay states need the Site Manager login, so stages and fan come from the status text."}</div>`}`;
+  };
+  if (plant) {
+    const r = zcPlantSvg(m, layout, z, Y, W, { badge, flow, label, tip, t1, notReported });
+    finish(g + r.svg, r.aria, r.notes);
+    return;
+  }
 
   // --- ducts and casing: return riser + duct, unit, supply duct + riser.
   // Each duct is a filled outline plus stroked edges, left open where it joins
@@ -1538,15 +1753,7 @@ function renderZcDiagram() {
   const aria = [`${z.name || "Zone controller"} air handler`, m.status, m.supply && `${hd ? "cold deck" : "supply"} ${t1(m.supply.v)}`, m.heatSupply && `${hd ? "hot deck" : "heat supply"} ${t1(m.heatSupply.v)}`, m.ret && `return ${t1(m.ret.v)}`,
     m.outside && `outside ${t1(m.outside.v)}`, `fan ${m.fanOn ? "on" : "off"}`, m.cool.length && `cooling ${m.coolOn ? `stage ${m.coolOn}` : "off"}`,
     (m.heat.length || vh) && `heat ${heatActive ? "on" : "off"}`, pct != null && `economizer damper ${pct}%`].filter(Boolean).join(", ");
-  const go = e => {
-    const el = e.target.closest && e.target.closest(".zcd-zone[data-zone]"); if (!el) return;
-    if (e.type === "keydown" && e.key !== "Enter" && e.key !== " ") return;
-    e.preventDefault(); zcGoToZone(el.dataset.zone, el.dataset.serial);
-  };
-  box.onclick = go; box.onkeydown = go;
-  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(aria)}">${g}</svg>
-    ${m.extraTemps.length ? `<div class="hint">Other temperature sensors: ${m.extraTemps.map(t => `${esc(t.name)} ${esc(t.label)} <b>${esc(t1(t.v))}</b>`).join(" · ")}</div>` : ""}
-    ${m.loaded ? "" : `<div class="hint">${z.node ? "Waiting for live relay data…" : "Relay states need the Site Manager login, so heat, cool and fan come from the status text."}</div>`}`;
+  finish(g, aria);
 }
 
 /** Jump from a zone in the diagram to its card on the Zones tab. */

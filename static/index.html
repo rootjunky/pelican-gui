@@ -218,17 +218,37 @@ table.tbl th.num{text-align:right}
 .zcd-bv{font-size:19px;font-weight:700;fill:var(--ink)}
 .zcd-badge.heat .zcd-bv{fill:var(--heat)} .zcd-badge.cool .zcd-bv{fill:var(--cool)}
 .zcd-bs{font-size:10.5px;fill:var(--muted)}
+.zcd-pipe{fill:none;stroke:var(--muted);stroke-width:18;stroke-linejoin:round}
+.zcd-pipe-in{fill:none;stroke:var(--fan-soft);stroke-width:14;stroke-linejoin:round}
+.zcd-pipe-in.hot{stroke:var(--heat-soft)} .zcd-pipe-in.cold{stroke:var(--cool-soft)}
+.zcd-pump circle{fill:var(--panel);stroke:var(--muted);stroke-width:2} .zcd-pump path{fill:var(--line)}
+.zcd-pump.on circle{stroke:var(--ok);stroke-width:2.5} .zcd-pump.on path{fill:var(--ok)}
+.zcd-plant>rect,.zcd-plant>path{fill:var(--fan-soft);stroke:var(--muted);stroke-width:1.5}
+.zcd-plant.heat.on>rect{fill:var(--heat-soft);stroke:var(--heat)} .zcd-plant.cool.on>rect,.zcd-plant.cool.on>path{fill:var(--cool-soft);stroke:var(--cool)}
+.zcd-burner{fill:var(--line)}
+.zcd-flame{fill:var(--panel);stroke:var(--muted);stroke-width:1.5} .zcd-flame.on{fill:var(--heat);stroke:var(--heat);opacity:.9}
+.zcd-barrel{fill:var(--panel);stroke:var(--muted);stroke-width:1.5}
+.zcd-comp rect{fill:var(--panel);stroke:var(--muted);stroke-width:1.5} .zcd-comp text{font-size:12px;font-weight:650;fill:var(--muted)}
+.zcd-comp.on rect{fill:var(--cool);stroke:var(--cool)} .zcd-comp.on text{fill:#fff}
+.zcd-stack{fill:var(--panel);stroke:var(--muted);stroke-width:1.5}
+.zcd-tfan path{fill:var(--line)} .zcd-tfan.on path{fill:var(--ok)} .zcd-tfan.on .zcd-tfan-r{animation:zcd-spin 1.4s linear infinite}
+.zcd-spray{fill:none;stroke:var(--line);stroke-width:1.5;stroke-linecap:round} .zcd-spray.on{stroke:var(--cool)}
+.zcd-fillpk{stroke:var(--line);stroke-width:1.5;stroke-dasharray:6 4}
+.zcd-basin{fill:var(--cool-soft);stroke:var(--cool);stroke-width:1.5}
+.zcd-pip.heat.on{fill:var(--heat);stroke:var(--heat)}
 .zcd-bldg{fill:none;stroke:var(--muted);stroke-width:1.5;stroke-dasharray:4 4}
 .zcd-zone rect{fill:var(--panel);stroke:var(--line);stroke-width:1.5}
 .zcd-zone.fan rect{fill:var(--fan-soft);stroke:var(--fan)}
 .zcd-zone.heat rect{fill:var(--heat-soft);stroke:var(--heat)} .zcd-zone.cool rect{fill:var(--cool-soft);stroke:var(--cool)}
 .zcd-zn{font-size:12px;font-weight:650;fill:var(--ink)} .zcd-zs{font-size:11px;fill:var(--muted)}
+.zcd-zt{font-size:18px;font-weight:700;fill:var(--ink)} .zcd-zt.heat{fill:var(--heat)} .zcd-zt.cool{fill:var(--cool)}
+.zcd-zsp{font-size:10.5px;fill:var(--muted)}
 .zcd-zone.heat .zcd-zs{fill:var(--heat)} .zcd-zone.cool .zcd-zs{fill:var(--cool)}
 .zcd-zone.link{cursor:pointer;outline:none}
 .zcd-zone.link:hover rect,.zcd-zone.link:focus-visible rect{stroke:var(--accent);stroke-width:2.5}
 .card.flash{animation:card-flash 2.2s ease-out}
 @keyframes card-flash{0%,60%{box-shadow:0 0 0 3px var(--accent)}100%{box-shadow:0 0 0 3px transparent}}
-@media (prefers-reduced-motion:reduce){.zcd-flow.on,.zcd-fan.on .zcd-blades{animation:none} .card.flash{animation:none;box-shadow:0 0 0 3px var(--accent)}}
+@media (prefers-reduced-motion:reduce){.zcd-flow.on,.zcd-fan.on .zcd-blades,.zcd-tfan.on .zcd-tfan-r{animation:none} .card.flash{animation:none;box-shadow:0 0 0 3px var(--accent)}}
 .cards-mini{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
 @media (max-width:600px){main{padding:16px} header{padding:10px 16px} nav.tabs{padding:0 8px;top:0;position:static}
   .sched-row{grid-template-columns:24px 1fr 1fr 1fr;}}
@@ -394,6 +414,8 @@ async function refresh(manual) {
   } finally {
     btn.disabled = false; btn.textContent = "Refresh";
     render();
+    // The unit diagram shows each zone's space temperature from this list.
+    if (typeof renderZcDiagram === "function") renderZcDiagram();
   }
 }
 function showBanner(msg) {
